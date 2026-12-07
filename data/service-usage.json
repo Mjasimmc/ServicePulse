@@ -1,0 +1,148 @@
+{
+  "success": true,
+  "data": {
+    "range": {
+      "preset": "this_month",
+      "from": "2026-12-01",
+      "to": "2026-12-31",
+      "previousFrom": "2026-10-31",
+      "previousTo": "2026-11-30"
+    },
+    "metrics": [
+      {
+        "key": "turnover",
+        "label": "Total Turnover",
+        "basis": "Revenue booked in the ledger, before tax",
+        "value": 214118.64,
+        "previous": 3.59,
+        "deltaPct": 5964207.52,
+        "href": "/accounting/profit-loss"
+      },
+      {
+        "key": "total_sales",
+        "label": "Orders Booked (incl. GST)",
+        "basis": "Value of sales orders booked, including tax; Business Overview shows the same orders without tax",
+        "value": 1013414,
+        "previous": 932743,
+        "deltaPct": 8.65,
+        "trend": [
+          467362,
+          543302,
+          2750,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "href": "/sales/orders"
+      },
+      {
+        "key": "total_purchases",
+        "label": "Total Purchases",
+        "basis": "Value of purchase bills dated in the range, including tax",
+        "value": 119640.78,
+        "previous": 857522.95,
+        "deltaPct": -86.05,
+        "trend": [
+          60779.6,
+          58861.18,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "href": "/purchases"
+      },
+      {
+        "key": "gross_profit",
+        "label": "Gross Profit",
+        "basis": "Revenue less direct costs, from the ledger",
+        "value": 201118.64,
+        "previous": -78267.38,
+        "deltaPct": null,
+        "href": "/accounting/profit-loss"
+      },
+      {
+        "key": "net_profit",
+        "label": "Net Profit",
+        "basis": "Gross profit less indirect expenses, from the ledger",
+        "value": 201115.85,
+        "previous": -73176.85,
+        "deltaPct": null,
+        "href": "/accounting/profit-loss"
+      },
+      {
+        "key": "operating_expenses",
+        "label": "Operating Expenses",
+        "basis": "Indirect expenses booked in the ledger",
+        "value": 2.79,
+        "previous": -5090.53,
+        "deltaPct": null,
+        "href": "/accounting/expenses"
+      },
+      {
+        "key": "receivables",
+        "label": "Customer Receivables",
+        "basis": "Balance still due on live orders, as of today",
+        "value": 937221.01,
+        "previous": null,
+        "deltaPct": null,
+        "href": "/reports/receivables-ageing"
+      },
+      {
+        "key": "payables",
+        "label": "Vendor Bills Outstanding",
+        "basis": "Balance still due on confirmed purchase bills, as of today (unpaid expenses are not included; Accounts Payable in the ledger adds them)",
+        "value": 132050.79,
+        "previous": null,
+        "deltaPct": null,
+        "href": "/purchases"
+      },
+      {
+        "key": "cash_in_hand",
+        "label": "Cash in Hand",
+        "basis": "Cash ledger balance at the end of the range",
+        "value": 265078.03,
+        "previous": 49328.03,
+        "deltaPct": 437.38,
+        "href": "/accounting/trial-balance"
+      },
+      {
+        "key": "bank_balance",
+        "label": "Bank Balance",
+        "basis": "Combined balance of all bank accounts at the end of the range",
+        "value": 7159369.05,
+        "previous": 7150866.03,
+        "deltaPct": 0.12,
+        "href": "/accounting/bank-accounts"
+      },
+      {
+        "key": "total_assets",
+        "label": "Total Assets",
+        "basis": "Balance sheet assets at the end of the range",
+        "value": 8855081.75,
+        "previous": 8272808.46,
+        "deltaPct": 7.04,
+        "href": "/accounting/balance-sheet"
+      },
+      {
+        "key": "total_liabilities",
+        "label": "Total Liabilities",
+        "basis": "Balance sheet liabilities at the end of the range",
+        "value": 1207556.62,
+        "previous": 826399.18,
+        "deltaPct": 46.12,
+        "href": "/accounting/balance-sheet"
+      }
+    ]
+  }
+}
