@@ -1,34 +1,60 @@
-export interface ReportingRange {
-  preset: string;
-  from: string;
-  to: string;
-  previousFrom: string;
-  previousTo: string;
+export interface UsageRecord {
+  date: string;
+  service: string;
+  region: string;
+  requests: number;
+  errors: number;
+  p95Ms: number | null;
+  costUsd: number;
 }
 
-export interface Metric {
-  key: string;
-  label: string;
-  basis: string;
-  value: number;
-  previous: number | null;
-  deltaPct: number | null;
-  trend?: number[];
+export interface UsageFilters {
+  from?: string;
+  to?: string;
+  service?: string;
 }
 
-export interface DashboardData {
-  range: ReportingRange;
-  metrics: Metric[];
+export interface UsageSummary {
+  requests: number;
+  errors: number;
+  errorRatePct: number;
+  meanP95Ms: number | null;
+  costUsd: number;
 }
 
-export interface DashboardView {
-  metrics: Metric[];
-  highlights: Metric[];
+export interface DailyUsage {
+  date: string;
+  requests: number;
+  errors: number;
+  costUsd: number;
 }
 
-const HIGHLIGHT_KEYS = new Set(["turnover", "receivables", "payables"]);
+export interface ServiceUsage extends UsageSummary {
+  service: string;
+  regions: string[];
+  records: number;
+}
 
-export class DashboardDataError extends Error {}
+export interface DataQuality {
+  duplicateRecords: number;
+  caseVariantRecords: number;
+  missingLatencyRecords: number;
+  negativeCostRecords: number;
+  outOfOrderDateRecords: number;
+}
+
+export interface UsageDashboard {
+  datasetRange: { from: string; to: string };
+  range: { from: string; to: string };
+  services: string[];
+  recordCount: number;
+  summary: UsageSummary;
+  daily: DailyUsage[];
+  serviceUsage: ServiceUsage[];
+  dataQuality: DataQuality;
+}
+
+export class UsageDataError extends Error {}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -36,106 +62,185 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function requiredString(value: unknown, field: string): string {
   if (typeof value !== "string" || value.trim() === "") {
-    throw new DashboardDataError(`Expected ${field} to be a non-empty string.`);
+    throw new UsageDataError(`Expected ${field} to be a non-empty string.`);
   }
   return value;
 }
 
 function finiteNumber(value: unknown, field: string): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new DashboardDataError(`Expected ${field} to be a finite number.`);
+    throw new UsageDataError(`Expected ${field} to be a finite number.`);
   }
   return value;
 }
 
-function nullableNumber(value: unknown, field: string): number | null {
-  return value === null ? null : finiteNumber(value, field);
+export function isValidDate(value: string): boolean {
+  const parsedDate = new Date(`${value}T00:00:00Z`);
+  return /^\d{4}-\d{2}-\d{2}$/.test(value)
+    && !Number.isNaN(parsedDate.getTime())
+    && parsedDate.toISOString().slice(0, 10) === value;
 }
 
 function dateString(value: unknown, field: string): string {
   const date = requiredString(value, field);
-  const parsedDate = new Date(`${date}T00:00:00Z`);
-  if (
-    !/^\d{4}-\d{2}-\d{2}$/.test(date)
-    || Number.isNaN(parsedDate.getTime())
-    || parsedDate.toISOString().slice(0, 10) !== date
-  ) {
-    throw new DashboardDataError(`Expected ${field} to be a valid YYYY-MM-DD date.`);
+  if (!isValidDate(date)) {
+    throw new UsageDataError(`Expected ${field} to be a valid YYYY-MM-DD date.`);
   }
   return date;
 }
 
-export function normalizeDashboardData(input: unknown): DashboardData {
-  if (!isRecord(input) || input.success !== true || !isRecord(input.data)) {
-    throw new DashboardDataError("Expected a successful dashboard data response.");
+function nonNegativeInteger(value: unknown, field: string): number {
+  const number = finiteNumber(value, field);
+  if (!Number.isInteger(number) || number < 0) {
+    throw new UsageDataError(`Expected ${field} to be a non-negative integer.`);
   }
+  return number;
+}
 
-  const rawRange = input.data.range;
-  if (!isRecord(rawRange)) {
-    throw new DashboardDataError("Expected data.range to be an object.");
-  }
+function roundCurrency(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
 
-  const range: ReportingRange = {
-    preset: requiredString(rawRange.preset, "range.preset"),
-    from: dateString(rawRange.from, "range.from"),
-    to: dateString(rawRange.to, "range.to"),
-    previousFrom: dateString(rawRange.previousFrom, "range.previousFrom"),
-    previousTo: dateString(rawRange.previousTo, "range.previousTo")
+function summarize(records: UsageRecord[]): UsageSummary {
+  const requests = records.reduce((total, record) => total + record.requests, 0);
+  const errors = records.reduce((total, record) => total + record.errors, 0);
+  const latencyValues = records.flatMap(({ p95Ms }) => p95Ms === null ? [] : [p95Ms]);
+  const meanP95Ms = latencyValues.length === 0
+    ? null
+    : latencyValues.reduce((total, latency) => total + latency, 0) / latencyValues.length;
+
+  return {
+    requests,
+    errors,
+    errorRatePct: requests === 0 ? 0 : (errors / requests) * 100,
+    meanP95Ms,
+    costUsd: roundCurrency(records.reduce((total, record) => total + record.costUsd, 0))
   };
+}
 
-  if (range.from > range.to || range.previousFrom > range.previousTo) {
-    throw new DashboardDataError("Reporting range start dates must not follow their end dates.");
+export function normalizeUsageRecords(input: unknown): UsageRecord[] {
+  if (!Array.isArray(input)) {
+    throw new UsageDataError("Expected service usage data to be an array.");
   }
 
-  if (!Array.isArray(input.data.metrics)) {
-    throw new DashboardDataError("Expected data.metrics to be an array.");
-  }
-
-  const keys = new Set<string>();
-  const metrics = input.data.metrics.map((rawMetric, index): Metric => {
-    if (!isRecord(rawMetric)) {
-      throw new DashboardDataError(`Expected metrics[${index}] to be an object.`);
+  return input.map((rawRecord, index): UsageRecord => {
+    if (!isRecord(rawRecord)) {
+      throw new UsageDataError(`Expected records[${index}] to be an object.`);
     }
 
-    const key = requiredString(rawMetric.key, `metrics[${index}].key`);
-    if (keys.has(key)) {
-      throw new DashboardDataError(`Duplicate metric key "${key}".`);
+    const requests = nonNegativeInteger(rawRecord.requests, `records[${index}].requests`);
+    const errors = nonNegativeInteger(rawRecord.errors, `records[${index}].errors`);
+    if (errors > requests) {
+      throw new UsageDataError(`Expected records[${index}].errors not to exceed requests.`);
     }
-    keys.add(key);
 
-    let trend: number[] | undefined;
-    if (rawMetric.trend !== undefined) {
-      if (!Array.isArray(rawMetric.trend)) {
-        throw new DashboardDataError(`Expected metrics[${index}].trend to be an array.`);
-      }
-      trend = rawMetric.trend.map((value, trendIndex) =>
-        finiteNumber(value, `metrics[${index}].trend[${trendIndex}]`)
-      );
+    const rawLatency = rawRecord.p95_ms;
+    const p95Ms = rawLatency === null ? null : finiteNumber(rawLatency, `records[${index}].p95_ms`);
+    if (p95Ms !== null && p95Ms < 0) {
+      throw new UsageDataError(`Expected records[${index}].p95_ms not to be negative.`);
     }
 
     return {
-      key,
-      label: requiredString(rawMetric.label, `metrics[${index}].label`),
-      basis: requiredString(rawMetric.basis, `metrics[${index}].basis`),
-      value: finiteNumber(rawMetric.value, `metrics[${index}].value`),
-      previous: nullableNumber(rawMetric.previous, `metrics[${index}].previous`),
-      deltaPct: nullableNumber(rawMetric.deltaPct, `metrics[${index}].deltaPct`),
-      ...(trend === undefined ? {} : { trend })
+      date: dateString(rawRecord.date, `records[${index}].date`),
+      service: requiredString(rawRecord.service, `records[${index}].service`),
+      region: requiredString(rawRecord.region, `records[${index}].region`),
+      requests,
+      errors,
+      p95Ms,
+      costUsd: finiteNumber(rawRecord.cost_usd, `records[${index}].cost_usd`)
     };
   });
-
-  return { range, metrics };
 }
 
-export function calculateDashboardView(metrics: Metric[], metricKey: string | null): DashboardView {
-  const filteredMetrics = metricKey === null
-    ? metrics
-    : metrics.filter((metric) => metric.key === metricKey);
+function getDataQuality(records: UsageRecord[]): DataQuality {
+  const seenRecords = new Set<string>();
+  let duplicateRecords = 0;
+  let outOfOrderDateRecords = 0;
+
+  records.forEach((record, index) => {
+    const signature = JSON.stringify(record);
+    if (seenRecords.has(signature)) duplicateRecords += 1;
+    seenRecords.add(signature);
+    const previousRecord = records[index - 1];
+    if (previousRecord && record.date < previousRecord.date) {
+      outOfOrderDateRecords += 1;
+    }
+  });
 
   return {
-    metrics: filteredMetrics,
-    highlights: metricKey === null
-      ? filteredMetrics.filter((metric) => HIGHLIGHT_KEYS.has(metric.key))
-      : filteredMetrics
+    duplicateRecords,
+    caseVariantRecords: records.filter((record) => record.service !== record.service.toLowerCase()).length,
+    missingLatencyRecords: records.filter((record) => record.p95Ms === null).length,
+    negativeCostRecords: records.filter((record) => record.costUsd < 0).length,
+    outOfOrderDateRecords
+  };
+}
+
+export function calculateUsageDashboard(
+  records: UsageRecord[],
+  filters: UsageFilters = {}
+): UsageDashboard {
+  const sortedDates = records.map(({ date }) => date).sort();
+  if (sortedDates.length === 0) {
+    throw new UsageDataError("Service usage data must contain at least one record.");
+  }
+
+  const datasetRange = {
+    from: sortedDates[0],
+    to: sortedDates[sortedDates.length - 1]
+  };
+  const from = filters.from ?? datasetRange.from;
+  const to = filters.to ?? datasetRange.to;
+  if (!isValidDate(from) || !isValidDate(to) || from > to) {
+    throw new UsageDataError("The usage date range is invalid.");
+  }
+
+  const services = [...new Set(records.map(({ service }) => service.toLowerCase()))].sort();
+  const selectedService = filters.service?.toLowerCase();
+  const filteredRecords = records.filter((record) =>
+    record.date >= from
+    && record.date <= to
+    && (selectedService === undefined || record.service.toLowerCase() === selectedService)
+  );
+
+  const byDate = new Map<string, UsageRecord[]>();
+  const byService = new Map<string, UsageRecord[]>();
+  for (const record of filteredRecords) {
+    const dateRecords = byDate.get(record.date) ?? [];
+    dateRecords.push(record);
+    byDate.set(record.date, dateRecords);
+
+    const serviceRecords = byService.get(record.service.toLowerCase()) ?? [];
+    serviceRecords.push(record);
+    byService.set(record.service.toLowerCase(), serviceRecords);
+  }
+
+  const daily = [...byDate.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([date, dateRecords]) => ({
+      date,
+      requests: dateRecords.reduce((total, record) => total + record.requests, 0),
+      errors: dateRecords.reduce((total, record) => total + record.errors, 0),
+      costUsd: roundCurrency(dateRecords.reduce((total, record) => total + record.costUsd, 0))
+    }));
+
+  const serviceUsage = [...byService.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([service, serviceRecords]) => ({
+      service,
+      regions: [...new Set(serviceRecords.map(({ region }) => region))].sort(),
+      records: serviceRecords.length,
+      ...summarize(serviceRecords)
+    }));
+
+  return {
+    datasetRange,
+    range: { from, to },
+    services,
+    recordCount: filteredRecords.length,
+    summary: summarize(filteredRecords),
+    daily,
+    serviceUsage,
+    dataQuality: getDataQuality(records)
   };
 }

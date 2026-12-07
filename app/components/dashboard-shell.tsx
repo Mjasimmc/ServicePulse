@@ -1,18 +1,20 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
+import type { UsageDashboard } from "@/lib/metrics";
 
 const navigation = [
-  { href: "#dashboard-overview", label: "Overview", icon: "overview" },
-  { href: "#insights", label: "Insights", icon: "insights" },
-  { href: "#metric-breakdown", label: "Metric breakdown", icon: "metrics" }
+  { href: "/", label: "Overview", icon: "overview" },
+  { href: "/alerts", label: "Alerts", icon: "alerts" },
+  { href: "/costs", label: "Costs", icon: "metrics" }
 ] as const;
 
 function NavigationIcon({ name }: { name: (typeof navigation)[number]["icon"] }) {
   const paths = {
     overview: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></>,
-    insights: <><path d="M3 17 9 11l4 4 8-9" /><path d="M15 6h6v6" /></>,
-    metrics: <><path d="M4 19V5" /><path d="M4 19h17" /><path d="m7 15 4-4 3 2 5-6" /></>
+    alerts: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /><path d="M10 21h4" /></>,
+    metrics: <><path d="M4 19V5" /><path d="M4 19h17" /><path d="m7 15 4-4 3 2 5-6" /></>,
   };
 
   return (
@@ -23,35 +25,42 @@ function NavigationIcon({ name }: { name: (typeof navigation)[number]["icon"] })
 }
 
 export default function DashboardShell({ children }: Readonly<{ children: React.ReactNode }>) {
+  const pathname = usePathname();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [activeSection, setActiveSection] = useState("dashboard-overview");
+  const [isMobile, setIsMobile] = useState(false);
+  const [dashboard, setDashboard] = useState<UsageDashboard | null>(null);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const notificationsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const sections = navigation
-      .map(({ href }) => document.getElementById(href.slice(1)))
-      .filter((section): section is HTMLElement => section !== null);
-    if (sections.length === 0) return;
+    const mediaQuery = window.matchMedia("(max-width: 760px)");
+    const updateViewport = () => setIsMobile(mediaQuery.matches);
+    updateViewport();
+    mediaQuery.addEventListener("change", updateViewport);
+    return () => mediaQuery.removeEventListener("change", updateViewport);
+  }, []);
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const visibleSections = entries
-          .filter((entry) => entry.isIntersecting)
-          .sort((left, right) => right.intersectionRatio - left.intersectionRatio);
-        if (visibleSections[0]) setActiveSection(visibleSections[0].target.id);
-      },
-      { rootMargin: "-15% 0px -70% 0px", threshold: [0, 0.25, 0.5, 1] }
-    );
-
-    sections.forEach((section) => observer.observe(section));
-    return () => observer.disconnect();
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/metrics", { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Unable to load alerts");
+        setDashboard(await response.json() as UsageDashboard);
+      })
+      .catch((loadError) => {
+        if (!(loadError instanceof Error && loadError.name === "AbortError")) setDashboard(null);
+      });
+    return () => controller.abort();
   }, []);
 
   useEffect(() => {
     if (!mobileNavOpen) return;
 
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     closeButtonRef.current?.focus();
 
     function closeOnEscape(event: KeyboardEvent) {
@@ -60,17 +69,44 @@ export default function DashboardShell({ children }: Readonly<{ children: React.
 
     window.addEventListener("keydown", closeOnEscape);
     return () => {
+      document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", closeOnEscape);
       menuButtonRef.current?.focus({ preventScroll: true });
     };
   }, [mobileNavOpen]);
 
+  useEffect(() => {
+    if (!notificationsOpen) return;
+    function closeOnOutsideClick(event: MouseEvent) {
+      if (!notificationsRef.current?.contains(event.target as Node)) setNotificationsOpen(false);
+    }
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setNotificationsOpen(false);
+    }
+    document.addEventListener("mousedown", closeOnOutsideClick);
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("mousedown", closeOnOutsideClick);
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [notificationsOpen]);
+
   function closeMobileNavigation() {
     setMobileNavOpen(false);
   }
 
+  const anomalyItems = dashboard ? [
+    { label: "Duplicate records", count: dashboard.dataQuality.duplicateRecords },
+    { label: "Case variants", count: dashboard.dataQuality.caseVariantRecords },
+    { label: "Missing latency", count: dashboard.dataQuality.missingLatencyRecords },
+    { label: "Negative costs", count: dashboard.dataQuality.negativeCostRecords },
+    { label: "Out-of-order dates", count: dashboard.dataQuality.outOfOrderDateRecords }
+  ].filter((item) => item.count > 0) : [];
+  const anomalyCount = anomalyItems.reduce((total, item) => total + item.count, 0);
+
   return (
     <div className={`app-shell${collapsed ? " sidebar-collapsed" : ""}`}>
+      <a className="skip-link" href="#main-content">Skip to main content</a>
       {mobileNavOpen && (
         <button
           className="sidebar-backdrop"
@@ -79,11 +115,16 @@ export default function DashboardShell({ children }: Readonly<{ children: React.
           onClick={closeMobileNavigation}
         />
       )}
-      <aside className={`app-sidebar${mobileNavOpen ? " mobile-open" : ""}`} id="primary-navigation">
+      <aside
+        className={`app-sidebar${mobileNavOpen ? " mobile-open" : ""}`}
+        id="primary-navigation"
+        aria-hidden={isMobile && !mobileNavOpen ? "true" : undefined}
+        inert={isMobile && !mobileNavOpen ? true : undefined}
+      >
         <div className="sidebar-brand">
-          <a className="brand-link" href="#dashboard-overview" aria-label="SafeAI accounting overview" onClick={closeMobileNavigation}>
+          <a className="brand-link" href="/" aria-label="ServicePulse overview" onClick={closeMobileNavigation}>
             <span className="brand-mark" aria-hidden="true">S</span>
-            <span className="sidebar-label brand-name">SafeAI<span>ACCOUNTING</span></span>
+            <span className="sidebar-label brand-name">ServicePulse<span>OBSERVABILITY</span></span>
           </a>
           <button
             className="mobile-sidebar-close"
@@ -98,31 +139,22 @@ export default function DashboardShell({ children }: Readonly<{ children: React.
           </button>
         </div>
 
-        <div className="workspace-switcher" aria-label="Current workspace">
-          <span className="workspace-avatar" aria-hidden="true">AW</span>
-          <span className="sidebar-label workspace-copy">
-            <strong>Accounting workspace</strong>
-            <span>Local data</span>
-          </span>
-          <svg className="workspace-chevron sidebar-label" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
-            <path d="m4 6 4 4 4-4" />
-          </svg>
-        </div>
-
-        <p className="sidebar-section-label sidebar-label">WORKSPACE</p>
         <nav className="sidebar-navigation" aria-label="Dashboard sections">
           {navigation.map((item) => (
             <a
-              className={`sidebar-link${activeSection === item.href.slice(1) ? " active" : ""}`}
+              className={`sidebar-link${pathname === item.href ? " active" : ""}`}
               href={item.href}
               key={item.href}
               aria-label={item.label}
-              aria-current={activeSection === item.href.slice(1) ? "location" : undefined}
+              aria-current={pathname === item.href ? "page" : undefined}
               title={collapsed ? item.label : undefined}
               onClick={closeMobileNavigation}
             >
               <NavigationIcon name={item.icon} />
               <span className="sidebar-label">{item.label}</span>
+              {item.href === "/alerts" && anomalyCount > 0 && (
+                <span className="sidebar-badge" aria-label={`${anomalyCount} anomalies`}>{anomalyCount}</span>
+              )}
             </a>
           ))}
         </nav>
@@ -146,7 +178,7 @@ export default function DashboardShell({ children }: Readonly<{ children: React.
         </div>
       </aside>
 
-      <div className="app-main">
+      <div className="app-main" id="main-content">
         <header className="app-topbar">
           <button
             className="mobile-menu-button"
@@ -166,15 +198,44 @@ export default function DashboardShell({ children }: Readonly<{ children: React.
             <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
               <path d="m6 3 5 5-5 5" />
             </svg>
-            <strong>Accounting overview</strong>
+            <strong>{pathname === "/costs" ? "Cost breakdown" : pathname === "/alerts" ? "Alerts" : "Service usage"}</strong>
           </div>
-          <span className="read-only-badge">
-            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="3" y="7" width="10" height="7" rx="1.5" />
-              <path d="M5 7V5a3 3 0 0 1 6 0v2" />
-            </svg>
-            Read only
-          </span>
+          <div className="topbar-actions">
+            <span className="live-status"><span aria-hidden="true" />Live data</span>
+            <div className="notifications" ref={notificationsRef}>
+              <button
+                className="notification-button"
+                type="button"
+                aria-label={`Notifications${anomalyCount ? `, ${anomalyCount} anomalies` : ""}`}
+                aria-expanded={notificationsOpen}
+                aria-haspopup="menu"
+                onClick={() => setNotificationsOpen((value) => !value)}
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" />
+                  <path d="M10 21h4" />
+                </svg>
+                {anomalyCount > 0 && <span className="notification-badge">{anomalyCount}</span>}
+              </button>
+              {notificationsOpen && (
+                <div className="notification-menu" role="menu">
+                  <div className="notification-heading">
+                    <strong>Notifications</strong>
+                    <span>{anomalyCount} anomalies</span>
+                  </div>
+                  {anomalyItems.length > 0 ? anomalyItems.map((item) => (
+                    <a className="notification-item" href="/alerts" role="menuitem" key={item.label} onClick={() => setNotificationsOpen(false)}>
+                      <span className="notification-dot" aria-hidden="true" />
+                      <span><strong>{item.label}</strong><small>{item.count} found</small></span>
+                    </a>
+                  )) : (
+                    <p className="notification-empty">No anomalies found</p>
+                  )}
+                  <a className="notification-all" href="/alerts" onClick={() => setNotificationsOpen(false)}>View all alerts</a>
+                </div>
+              )}
+            </div>
+          </div>
         </header>
         {children}
       </div>

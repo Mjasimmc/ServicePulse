@@ -3,8 +3,8 @@ import DashboardShell from "./components/dashboard-shell";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "SafeAI | Accounting overview",
-  description: "Read-only accounting metrics dashboard"
+  title: "ServicePulse | Service usage",
+  description: "Service request volume, reliability, latency, and cost dashboard"
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

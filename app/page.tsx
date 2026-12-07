@@ -1,301 +1,325 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { DashboardData, Metric } from "@/lib/metrics";
+import type { UsageDashboard } from "@/lib/metrics";
 
-interface DashboardResponse extends DashboardData {
-  availableMetrics: Array<Pick<Metric, "key" | "label">>;
-  highlights: Metric[];
-}
-
-const numberFormatter = new Intl.NumberFormat("en-US", {
+const countFormatter = new Intl.NumberFormat("en-US");
+const currencyFormatter = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
   minimumFractionDigits: 2,
   maximumFractionDigits: 2
 });
-
-const percentFormatter = new Intl.NumberFormat("en-US", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-  signDisplay: "always"
+const latencyFormatter = new Intl.NumberFormat("en-US", {
+  maximumFractionDigits: 0
 });
 
-const signalGuidance: Record<string, { title: string; action: string }> = {
-  total_liabilities: {
-    title: "Liabilities are moving up",
-    action: "Review payment timing against expected collections."
-  },
-  receivables: {
-    title: "Collections need a date",
-    action: "Confirm expected collection dates before relying on this balance."
-  },
-  payables: {
-    title: "Outstanding bills need a timeline",
-    action: "Check bill due dates and schedule upcoming payments."
-  }
-};
-
-function formatDateRange(from: string, to: string): string {
-  const formatDate = (date: string) => new Date(`${date}T00:00:00Z`).toLocaleDateString("en-US", {
+function formatDate(date: string): string {
+  return new Date(`${date}T00:00:00Z`).toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
     year: "numeric",
     timeZone: "UTC"
   });
-  return `${formatDate(from)} – ${formatDate(to)}`;
 }
 
-function formatAmount(value: number): string {
-  return numberFormatter.format(value);
-}
-
-function formatPercent(value: number): string {
-  return `${percentFormatter.format(value)}%`;
+function formatLatency(value: number | null): string {
+  return value === null ? "Unavailable" : `${latencyFormatter.format(value)} ms`;
 }
 
 export default function DashboardPage() {
-  const [filter, setFilter] = useState("all");
-  const [data, setData] = useState<DashboardResponse | null>(null);
+  const [service, setService] = useState("all");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [data, setData] = useState<UsageDashboard | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [rangeError, setRangeError] = useState<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
-    const query = filter === "all" ? "" : `?metric=${encodeURIComponent(filter)}`;
+    if (from && to && from > to) {
+      setLoading(false);
+      setError(null);
+      setRangeError("The start date must be on or before the end date.");
+      return () => controller.abort();
+    }
+    const params = new URLSearchParams();
+    if (from) params.set("from", from);
+    if (to) params.set("to", to);
+    if (service !== "all") params.set("service", service);
+    const query = params.size > 0 ? `?${params.toString()}` : "";
 
     async function loadDashboard() {
       setLoading(true);
       setError(null);
-      setData(null);
-
       try {
         const response = await fetch(`/api/metrics${query}`, { signal: controller.signal });
-        const result = await response.json() as DashboardResponse | { error: string };
-        if (!response.ok) {
-          throw new Error("error" in result ? result.error : "Dashboard request failed.");
-        }
-        if ("error" in result) {
-          throw new Error(result.error);
+        const result = await response.json() as UsageDashboard | { error: string };
+        if (!response.ok || "error" in result) {
+          throw new Error("error" in result ? result.error : "Service usage request failed.");
         }
         setData(result);
       } catch (loadError) {
-        if (loadError instanceof Error && loadError.name === "AbortError") {
-          return;
-        }
-        setError(loadError instanceof Error ? loadError.message : "Dashboard request failed.");
+        if (loadError instanceof Error && loadError.name === "AbortError") return;
+        setError(loadError instanceof Error ? loadError.message : "Service usage request failed.");
       } finally {
-        if (!controller.signal.aborted) {
-          setLoading(false);
-        }
+        if (!controller.signal.aborted) setLoading(false);
       }
     }
 
     void loadDashboard();
     return () => controller.abort();
-  }, [filter]);
+  }, [from, service, to]);
 
-  const dateRange = data
-    ? formatDateRange(data.range.from, data.range.to)
-    : null;
-  const previousRange = data
-    ? formatDateRange(data.range.previousFrom, data.range.previousTo)
-    : null;
+  const maxDailyRequests = Math.max(...(data?.daily.map(({ requests }) => requests) ?? [0]), 1);
+  const activeServices = data?.serviceUsage ?? [];
+  const latestCosts = data
+    ? [...data.daily].sort((left, right) => right.date.localeCompare(left.date)).slice(0, 6)
+    : [];
+  const anomalyCount = data
+    ? Object.values(data.dataQuality).reduce((total, count) => total + count, 0)
+    : 0;
 
   return (
-    <main className="dashboard" id="dashboard-overview">
-      <header className="page-header">
-        <div>
-          <p className="eyebrow">SafeAI · Read-only dashboard</p>
-          <h1>Accounting overview</h1>
-          <p className="page-description">
-            A quick view of booked activity, cash exposure, and balance-sheet position.
-          </p>
+    <main className="dashboard">
+      <header className="page-header" id="dashboard-overview">
+        <div className="page-title-row">
+          <h1>Service usage</h1>
+          <div className="header-period">
+            <span>Reporting period</span>
+            <strong>
+              {data ? `${formatDate(data.range.from)} – ${formatDate(data.range.to)}` : "Loading…"}
+            </strong>
+          </div>
         </div>
-        <div className="snapshot-tag">Local data snapshot</div>
+        <div className="header-controls">
+          <section className="controls" aria-label="Usage filters">
+            <div className="filter-field">
+              <label htmlFor="from-filter">From</label>
+              <div className={`date-filter-wrap${from ? "" : " empty"}`}>
+                <input
+                  id="from-filter"
+                  type="date"
+                  min={data?.datasetRange.from}
+                  max={data?.datasetRange.to}
+                  value={from}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setFrom(value);
+                    setRangeError(to && value > to ? "The start date must be on or before the end date." : null);
+                  }}
+                  aria-describedby={rangeError ? "range-filter-error" : undefined}
+                  aria-invalid={rangeError ? "true" : undefined}
+                />
+                {!from && <span className="date-filter-placeholder" aria-hidden="true">--/--/--</span>}
+              </div>
+            </div>
+            <div className="filter-field">
+              <label htmlFor="to-filter">To</label>
+              <div className={`date-filter-wrap${to ? "" : " empty"}`}>
+                <input
+                  id="to-filter"
+                  type="date"
+                  min={data?.datasetRange.from}
+                  max={data?.datasetRange.to}
+                  value={to}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setTo(value);
+                    setRangeError(from && value < from ? "The end date must be on or after the start date." : null);
+                  }}
+                  aria-describedby={rangeError ? "range-filter-error" : undefined}
+                  aria-invalid={rangeError ? "true" : undefined}
+                />
+                {!to && <span className="date-filter-placeholder" aria-hidden="true">--/--/--</span>}
+              </div>
+            </div>
+            <div className="filter-field">
+              <label htmlFor="service-filter">Service</label>
+              <div className="filter-select-wrap">
+                <select
+                  id="service-filter"
+                  value={service}
+                  onChange={(event) => setService(event.target.value)}
+                >
+                  <option value="all">All services</option>
+                  {(data?.services ?? []).map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </select>
+                <svg className="filter-select-arrow" aria-hidden="true" viewBox="0 0 16 16" fill="none">
+                  <path d="m4 6 4 4 4-4" />
+                </svg>
+              </div>
+            </div>
+            {(from || to || service !== "all") && (
+              <button
+                className="reset-filters"
+                type="button"
+                onClick={() => {
+                  setFrom("");
+                  setTo("");
+                  setService("all");
+                  setRangeError(null);
+                }}
+              >
+                Reset
+              </button>
+            )}
+            {rangeError && <p className="range-filter-error" id="range-filter-error" role="alert">{rangeError}</p>}
+          </section>
+          {data && anomalyCount > 0 && (
+            <a className="page-alert-badge" href="/alerts">
+              <span className="alert-pulse" aria-hidden="true" />
+              {anomalyCount} anomalies
+            </a>
+          )}
+        </div>
       </header>
 
-      <section className="controls" id="reporting-controls" aria-label="Dashboard controls">
-        <div className="range-copy">
-          <span className="control-label">Reporting period</span>
-          <strong>{dateRange ?? (loading ? "Loading reporting period…" : "Unavailable")}</strong>
-          {previousRange && <span className="muted">Comparison period: {previousRange}</span>}
-        </div>
-        <div className="filter-field">
-          <label htmlFor="metric-filter">Filter by metric</label>
-          <select
-            id="metric-filter"
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-          >
-            <option value="all">All metrics</option>
-            {(data?.availableMetrics ?? []).map((metric) => (
-              <option key={metric.key} value={metric.key}>{metric.label}</option>
-            ))}
-          </select>
-        </div>
-      </section>
-
       {loading && (
-        <p className="state-message" role="status" aria-live="polite">
-          Loading accounting metrics…
-        </p>
+        <div className="loading-state" role="status" aria-label="Loading service usage">
+          <span className="skeleton-line" />
+          <div className="metric-cards skeleton-cards" aria-hidden="true">
+            {[0, 1, 2, 3].map((item) => <div className="metric-card skeleton-card" key={item} />)}
+          </div>
+        </div>
       )}
-
       {!loading && error && (
         <div className="state-message error-state" role="alert">
-          <strong>Dashboard unavailable</strong>
+          <strong>Service usage unavailable</strong>
           <p>{error}</p>
         </div>
       )}
-
-      {!loading && !error && data && data.metrics.length === 0 && (
-        <p className="state-message" role="status">No metrics are available for this view.</p>
+      {!loading && !error && data && data.recordCount === 0 && (
+        <p className="state-message" role="status">No records match these filters.</p>
       )}
 
-      {!loading && !error && data && data.metrics.length > 0 && (
+      {!error && data && data.recordCount > 0 && (
         <>
           <section className="summary-section" id="insights" aria-labelledby="summary-heading">
             <div className="section-heading">
               <div>
-                <h2 id="summary-heading">{filter === "all" ? "Operational signals" : "Selected metric"}</h2>
-                <p>
-                  A decision-ready view of the latest reported numbers. Currency is not specified.
-                  {filter === "all" ? ` Period: ${dateRange}.` : ""}
-                </p>
+                <h2 id="summary-heading">At a glance</h2>
               </div>
-              <span className="section-count">{data.highlights.length} shown</span>
+              <span className="section-count">{countFormatter.format(data.recordCount)} records · {activeServices.length} services</span>
             </div>
             <div className="metric-cards">
-              {data.highlights.map((metric) => (
-                <article className="metric-card" key={metric.key}>
-                  <div className="metric-card-heading">
-                    <h3>{metric.label}</h3>
-                    <span className="metric-period">
-                      {metric.key === "receivables" || metric.key === "payables"
-                        ? "As stated in source: today"
-                        : dateRange}
-                    </span>
-                  </div>
-                  <p className="metric-value">{formatAmount(metric.value)}</p>
-                  <p className="metric-delta">
-                    {metric.deltaPct === null
-                      ? "Change not available"
-                      : `${formatPercent(metric.deltaPct)} vs comparison period`}
-                  </p>
-                  <p className="metric-basis">{metric.basis}</p>
-                </article>
-              ))}
+              <article className="metric-card requests-card">
+                <span className="metric-label">Total requests</span>
+                <strong className="metric-value">{countFormatter.format(data.summary.requests)}</strong>
+              </article>
+              <article className="metric-card errors-card">
+                <span className="metric-label">Errors</span>
+                <strong className="metric-value">{countFormatter.format(data.summary.errors)}</strong>
+              </article>
+              <article className="metric-card latency-card">
+                <span className="metric-label">Mean reported p95 latency</span>
+                <strong className="metric-value">{formatLatency(data.summary.meanP95Ms)}</strong>
+              </article>
+              <article className="metric-card cost-card">
+                <span className="metric-label">Total cost</span>
+                <strong className="metric-value">{currencyFormatter.format(data.summary.costUsd)}</strong>
+              </article>
             </div>
           </section>
 
-          {filter === "all" && (
-            <section className="outlook-section" aria-labelledby="outlook-heading">
-              <div className="outlook-header">
-                <div>
-                  <p className="outlook-kicker">Forward visibility · owner briefing</p>
-                  <h2 id="outlook-heading">See what’s building before it lands.</h2>
-                  <p>Early signals from reported balances, with the limits of this snapshot made clear.</p>
-                </div>
-                <span className="visibility-badge">
-                  <span aria-hidden="true" />
-                  Forecast inputs missing
-                </span>
-              </div>
-
-              <div className="outlook-grid">
-                <article className="forecast-readiness">
-                  <div className="readiness-topline">
-                    <span className="readiness-icon" aria-hidden="true">↗</span>
-                    <span className="readiness-label">Near-term outlook</span>
-                  </div>
-                  <h3>Not forecastable from this snapshot</h3>
-                  <p>
-                    Current balances can flag pressure, but without dated cash movements they cannot
-                    tell you what will be due or collected next.
-                  </p>
-                  <div className="forecast-needs">
-                    <span>To unlock a reliable forecast</span>
-                    <p>Invoice due dates <i /> Scheduled payments <i /> Payroll &amp; tax dates</p>
-                  </div>
-                </article>
-
-                <div className="watchlist" aria-label="Signals to watch">
-                  <div className="watchlist-heading">
-                    <h3>Signals to watch</h3>
-                    <span>Based on reported values</span>
-                  </div>
-                  {["total_liabilities", "receivables", "payables"].map((key) => {
-                    const metric = data.metrics.find((item) => item.key === key);
-                    const guidance = signalGuidance[key];
-                    if (!metric || !guidance) return null;
-
-                    return (
-                      <article className="watch-item" key={metric.key}>
-                        <div className="watch-copy">
-                          <span className="watch-metric">{metric.label}</span>
-                          <h4>{guidance.title}</h4>
-                          <p>{guidance.action}</p>
-                        </div>
-                        <div className="watch-value">
-                          <strong>{formatAmount(metric.value)}</strong>
-                          <span className={metric.deltaPct === null ? "watch-status neutral" : "watch-status"}>
-                            {metric.deltaPct === null
-                              ? "No comparison"
-                              : `${formatPercent(metric.deltaPct)} vs prior`}
-                          </span>
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
-              </div>
-              <p className="outlook-footnote">
-                These are monitoring prompts, not predictions. The source provides no dated trend
-                history or cash-flow schedule.
-              </p>
-            </section>
-          )}
-
-          <section className="breakdown-section" id="metric-breakdown" aria-labelledby="breakdown-heading">
+          <section className="service-section" aria-labelledby="service-heading">
             <div className="section-heading">
               <div>
-                <h2 id="breakdown-heading">Metric breakdown</h2>
-                <p>
-                  Current values and source-reported changes. Previous values compare against {previousRange};
-                  currency is unspecified.
-                </p>
+                <h2 id="service-heading">Service health</h2>
               </div>
-              <span className="section-count">{data.metrics.length} metrics</span>
+              <span className="section-count">{activeServices.length} services</span>
             </div>
-            <div className="metric-breakdown-grid">
-              {data.metrics.map((metric) => (
-                <article className="breakdown-card" key={metric.key}>
-                  <div className="breakdown-card-heading">
-                    <h3>{metric.label}</h3>
-                    <span>Current value</span>
-                  </div>
-                  <p className="breakdown-value">{formatAmount(metric.value)}</p>
-                  <dl className="breakdown-comparison">
-                    <div>
-                      <dt>Previous value</dt>
-                      <dd>{metric.previous === null ? "Not provided" : formatAmount(metric.previous)}</dd>
+            <div className="table-scroll">
+              <table className="service-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Service</th>
+                    <th scope="col">Requests</th>
+                    <th scope="col">Error rate</th>
+                    <th scope="col">P95 latency</th>
+                    <th scope="col">Cost</th>
+                    <th scope="col">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...activeServices].sort((left, right) => right.requests - left.requests).map((service) => {
+                    const errorRate = service.requests === 0 ? 0 : (service.errors / service.requests) * 100;
+                    const needsAttention = errorRate >= 1 || (service.meanP95Ms !== null && service.meanP95Ms >= 500);
+                    return (
+                      <tr key={service.service}>
+                        <th scope="row">
+                          <span className="service-name-cell"><span className={`service-indicator${needsAttention ? " warning" : ""}`} />{service.service}</span>
+                        </th>
+                        <td>{countFormatter.format(service.requests)}</td>
+                        <td>{errorRate.toFixed(2)}%</td>
+                        <td>{formatLatency(service.meanP95Ms)}</td>
+                        <td>{currencyFormatter.format(service.costUsd)}</td>
+                        <td>
+                          <span className={`status-badge${needsAttention ? " warning" : " healthy"}`}>
+                            {needsAttention ? "Attention" : "Healthy"}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="trend-section" id="request-volume" aria-labelledby="trend-heading">
+            <div className="section-heading">
+              <div>
+                <h2 id="trend-heading">Request volume</h2>
+              </div>
+              <span className="trend-total">{data.daily.length} days</span>
+            </div>
+            <div className="chart-scroll">
+              <div className="chart-bars" role="list" aria-label="Daily request volume">
+                {data.daily.map((day) => {
+                  const height = Math.max(2, (day.requests / maxDailyRequests) * 100);
+                  return (
+                    <div className="chart-column" key={day.date} role="listitem" tabIndex={0} aria-label={`${formatDate(day.date)}, ${countFormatter.format(day.requests)} requests`}>
+                      <span className="chart-tooltip" role="tooltip">
+                        {formatDate(day.date)} · {countFormatter.format(day.requests)} requests
+                      </span>
+                      <div className="chart-bar-track">
+                        <div className="chart-bar" style={{ height: `${height}%` }} />
+                      </div>
+                      <span className="chart-date">{day.date.slice(8)}</span>
                     </div>
-                    <div>
-                      <dt>Reported change</dt>
-                      <dd>{metric.deltaPct === null ? "Not available" : formatPercent(metric.deltaPct)}</dd>
-                    </div>
-                  </dl>
-                  <div className="breakdown-basis">
-                    <span>Basis</span>
-                    <p>{metric.basis}</p>
-                  </div>
-                </article>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="chart-axis">
+              <span>{data.daily[0] ? formatDate(data.daily[0].date) : ""}</span>
+              <span>
+                {data.daily.length > 0 ? formatDate(data.daily[data.daily.length - 1].date) : ""}
+              </span>
+            </div>
+          </section>
+
+          <section className="cost-section" id="cost-breakdown" aria-labelledby="cost-heading">
+            <div className="section-heading">
+              <div>
+                <h2 id="cost-heading">Cost breakdown</h2>
+              </div>
+              <a className="show-more-link" href="/costs">Show more</a>
+            </div>
+            <div className="cost-list" role="list">
+              {latestCosts.map((day) => (
+                <div className="cost-row" role="listitem" key={day.date}>
+                  <span className="cost-date">{formatDate(day.date)}</span>
+                  <span className="cost-requests">{countFormatter.format(day.requests)} requests</span>
+                  <strong className="cost-value">{currencyFormatter.format(day.costUsd)}</strong>
+                </div>
               ))}
             </div>
           </section>
-          <p className="data-note">
-            Figures and comparison percentages are reported by the source. Trend arrays are not shown
-            because the source provides no time labels for their values.
-          </p>
         </>
       )}
     </main>
